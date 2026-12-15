@@ -1,82 +1,263 @@
 <script setup lang="ts">
-import { gsap } from "gsap"
-import { ScrollTrigger } from "gsap/ScrollTrigger"
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
 
 type TimelineItem = {
-  kind: "work" | "education"
-  role: string
-  organization: string
-  period: string
-}
+  id?: string;
+  kind: "work" | "education";
+  role: string;
+  organization: string;
+  period: string;
+  description?: string | null;
+  location?: string | null;
+  imageUrl?: string | null;
+};
 
-defineProps<{ items: TimelineItem[] }>()
+const supabase = useSupabase();
+const { data: experienceData, error: experienceLoadError } = await useAsyncData(
+  "portfolio-experiences",
+  async () => {
+    const { data, error } = await supabase
+      .from("experiences")
+      .select(
+        "id, type, title, organization, description, location, start_date, end_date, image_path",
+      )
+      .eq("is_published", true)
+      .order("start_date", { ascending: true });
 
-const section = ref<HTMLElement | null>(null)
-const track = ref<HTMLElement | null>(null)
-const list = ref<HTMLOListElement | null>(null)
-let horizontalScene: gsap.MatchMedia | undefined
+    if (error) throw error;
 
-onMounted(() => {
-  gsap.registerPlugin(ScrollTrigger)
-  horizontalScene = gsap.matchMedia()
-  horizontalScene.add("(min-width: 761px) and (prefers-reduced-motion: no-preference)", () => {
-    const sectionElement = section.value
-    const trackElement = track.value
-    const listElement = list.value
-    if (!sectionElement || !trackElement || !listElement) return
+    const formatMonthYear = (date: string) => {
+      const [year, month] = date.split("-");
+      return `${month}-${year}`;
+    };
 
-    sectionElement.classList.add("is-scroll-scene")
-    const getDistance = () => Math.max(0, listElement.scrollWidth - trackElement.clientWidth)
-    const tween = gsap.to(listElement, {
-      x: () => -getDistance(),
+    const getImageUrl = (imagePath: string | null) => {
+      if (!imagePath) return null;
+      if (/^https?:\/\//i.test(imagePath)) return imagePath;
+
+      const path = imagePath.replace(/^\/+/, "");
+      const storagePath = path.startsWith("images/") ? path : `images/${path}`;
+      return supabase.storage.from("buckets").getPublicUrl(storagePath).data
+        .publicUrl;
+    };
+
+    return data.map((item) => ({
+      id: item.id,
+      kind: item.type as "work" | "education",
+      role: item.title,
+      organization: item.organization,
+      description: item.description,
+      location: item.location,
+      period: item.end_date
+        ? `${formatMonthYear(item.start_date)} — ${formatMonthYear(item.end_date)}`
+        : `${formatMonthYear(item.start_date)} — Present`,
+      imageUrl: getImageUrl(item.image_path),
+    }));
+  },
+  { default: () => [] },
+);
+const items = computed<TimelineItem[]>(() => experienceData.value ?? []);
+const loadError = computed(() => Boolean(experienceLoadError.value));
+
+const section = ref<HTMLElement | null>(null);
+const track = ref<HTMLElement | null>(null);
+const list = ref<HTMLOListElement | null>(null);
+const scrollSceneActive = ref(false);
+let gsapApi: typeof import("gsap").gsap | undefined;
+let scrollTriggerApi:
+  | typeof import("gsap/ScrollTrigger").ScrollTrigger
+  | undefined;
+let scrollScene: ReturnType<typeof import("gsap").gsap.matchMedia> | undefined;
+let disposed = false;
+
+async function setupScrollScene() {
+  if (!gsapApi || !scrollTriggerApi || disposed) return;
+  await nextTick();
+  scrollScene?.revert();
+  scrollSceneActive.value = false;
+  if (!section.value || !track.value || !list.value || items.value.length === 0)
+    return;
+
+  scrollScene = gsapApi.matchMedia();
+  scrollScene.add("(min-width: 761px)", () => {
+    if (!section.value || !track.value || !list.value) return;
+
+    const distance = () =>
+      Math.max(0, list.value!.scrollWidth - track.value!.clientWidth);
+    if (distance() <= 0) return;
+    scrollSceneActive.value = true;
+
+    gsapApi!.to(list.value, {
+      x: () => -distance(),
       ease: "none",
       scrollTrigger: {
-        trigger: sectionElement,
+        trigger: section.value,
         start: "top top",
-        end: () => `+=${getDistance()}`,
+        end: () => `+=${distance()}`,
         pin: true,
         scrub: 0.8,
+        anticipatePin: 1,
         invalidateOnRefresh: true,
       },
-    })
+    });
 
-    document.fonts?.ready.then(() => ScrollTrigger.refresh())
+    requestAnimationFrame(() => {
+      if (!disposed) scrollTriggerApi!.refresh();
+    });
     return () => {
-      sectionElement.classList.remove("is-scroll-scene")
-      tween.scrollTrigger?.kill()
-      tween.kill()
-    }
-  })
-})
+      scrollSceneActive.value = false;
+    };
+  });
+}
 
-onBeforeUnmount(() => horizontalScene?.revert())
+onMounted(async () => {
+  const [{ gsap }, { ScrollTrigger }] = await Promise.all([
+    import("gsap"),
+    import("gsap/ScrollTrigger"),
+  ]);
+  if (disposed) return;
+  gsapApi = gsap;
+  scrollTriggerApi = ScrollTrigger;
+  gsap.registerPlugin(ScrollTrigger);
+  await setupScrollScene();
+  document.fonts?.ready.then(setupScrollScene);
+});
+
+watch(() => items.value.length, setupScrollScene);
+
+onBeforeUnmount(() => {
+  disposed = true;
+  scrollScene?.revert();
+});
 </script>
 
 <template>
-  <section ref="section" id="experience" class="section-wrap section-block experience-section" aria-labelledby="experience-title">
-    <div class="section-heading">
+  <section
+    id="experience"
+    ref="section"
+    aria-labelledby="experience-title"
+    class="relative z-20 isolate mx-[calc(50%-50vw)] flex h-svh min-h-svh w-screen max-w-none flex-col justify-center overflow-hidden bg-bg py-[clamp(3rem,6vh,5rem)] max-[760px]:h-auto max-[760px]:min-h-0 max-[760px]:overflow-visible"
+  >
+    <div
+      data-scroll-reveal
+      class="mx-auto mb-28 flex w-[min(calc(100%-3rem),var(--container-content))] items-end justify-between gap-8 max-[760px]:flex-col max-[760px]:items-start max-[760px]:gap-4"
+    >
       <div>
-        <p class="eyebrow">Experience <span>/ 02</span></p>
-        <h2 id="experience-title">People, teams<br /><span>and practice.</span></h2>
+        <p
+          class="mb-1 text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-violet"
+        >
+          Experience <span class="ps-1 text-text-subtle">/ 02</span>
+        </p>
+        <h2
+          id="experience-title"
+          class="m-0 text-[clamp(2.7rem,5vw,4.4rem)] font-medium leading-[1.03] tracking-[-0.065em]"
+        >
+          Learning, work<br /><span class="text-text-muted">and growth.</span>
+        </h2>
       </div>
-      <p class="section-heading__aside">
-        Scroll down to move across the timeline, or swipe on mobile.<br />Dates and education details need confirmation.
+      <p class="mb-[0.3rem] text-[0.78rem] text-text-subtle">
+        Scroll down to move across the timeline, or swipe on mobile.<br />Dates
+        and education details need confirmation.
       </p>
     </div>
 
-    <div ref="track" class="experience-track" tabindex="0" aria-label="Work experience and education timeline">
-      <ol ref="list" class="experience-track__list">
-        <li v-for="(item, index) in items" :key="`${item.kind}-${item.organization}`" class="experience-stop">
-          <span class="experience-stop__marker" aria-hidden="true"></span>
-          <article class="experience-stop__content">
-            <div class="experience-stop__media" role="img" :aria-label="`Placeholder image for ${item.role}`">
-              <span>Image placeholder</span>
+    <p
+      v-if="loadError"
+      class="mx-auto w-[min(calc(100%-3rem),var(--container-content))] text-[0.85rem] text-text-subtle"
+      role="status"
+    >
+      Data experience belum dapat dimuat. Periksa koneksi Supabase dan kebijakan
+      akses tabel.
+    </p>
+    <p
+      v-else-if="items.length === 0"
+      class="mx-auto w-[min(calc(100%-3rem),var(--container-content))] text-[0.85rem] text-text-subtle"
+      role="status"
+    >
+      Belum ada data experience yang dipublikasikan.
+    </p>
+    <div
+      v-else
+      ref="track"
+      data-scroll-reveal
+      class="experience-track relative h-[min(52svh,440px)] min-h-90 w-full overflow-x-auto overscroll-x-contain snap-x snap-proximity focus-visible:outline-2 focus-visible:outline-violet focus-visible:outline-offset-2 max-[760px]:h-97.5 max-[760px]:min-h-97.5"
+      :class="{ 'is-pinned': scrollSceneActive }"
+      tabindex="0"
+      aria-label="Work experience and education timeline"
+    >
+      <div
+        class="pointer-events-none absolute inset-x-0 top-1/2 z-0 h-px -translate-y-1/2 bg-linear-to-r from-violet via-violet/55 to-violet"
+        aria-hidden="true"
+      ></div>
+      <ol
+        ref="list"
+        class="relative m-0 flex h-full w-max list-none gap-0 p-[0_5vw_0_max(5vw,calc((100vw-var(--container-content))/2))] max-[760px]:px-6"
+      >
+        <li
+          v-for="(item, index) in items"
+          :key="item.id ?? `${item.kind}-${item.organization}`"
+          class="relative z-1 h-full shrink-0 basis-[clamp(420px,31vw,560px)] snap-start max-[760px]:h-95 max-[760px]:basis-[86vw]"
+        >
+          <span
+            class="absolute left-38.5 top-1/2 z-1 size-2.75 -translate-y-1/2 rounded-full border-2 border-violet bg-bg max-[760px]:left-29"
+            aria-hidden="true"
+          ></span>
+          <span
+            class="absolute left-39.75 h-7 w-px bg-violet/45 max-[760px]:left-30.25"
+            :class="index % 2 === 0 ? 'top-[calc(50%-28px)]' : 'top-1/2'"
+            aria-hidden="true"
+          ></span>
+          <article
+            class="absolute left-0 grid w-[min(100%,520px)] grid-cols-[140px_minmax(0,1fr)] items-start gap-4 max-[760px]:w-[min(86vw,440px)] max-[760px]:grid-cols-[108px_minmax(0,1fr)] max-[760px]:gap-[0.85rem]"
+            :class="index % 2 === 0 ? 'top-0' : 'bottom-0'"
+          >
+            <div
+              class="grid aspect-square place-items-center overflow-hidden rounded-md border border-violet/20 bg-[radial-gradient(ellipse_at_50%_55%,rgb(109_58_226/18%),transparent_68%),rgb(255_255_255/2%)] text-center text-[0.68rem] text-text-subtle"
+            >
+              <img
+                v-if="item.imageUrl"
+                class="h-full w-full object-cover"
+                :src="item.imageUrl"
+                :alt="`${item.role} at ${item.organization}`"
+                loading="lazy"
+              />
+              <span v-else class="p-2">Image placeholder</span>
             </div>
-            <div class="experience-stop__details">
-              <p class="experience-stop__kind">{{ item.kind === "work" ? "Work experience" : "Education" }} <span>0{{ index + 1 }}</span></p>
-              <h3>{{ item.role }}</h3>
-              <p class="experience-stop__organization">{{ item.organization }}</p>
-              <p class="experience-stop__period">{{ item.period }}</p>
+            <div class="min-w-0">
+              <p
+                class="mb-[1.1rem] flex justify-between text-[0.7rem] uppercase tracking-widest text-violet"
+              >
+                {{ item.kind === "work" ? "Work experience" : "Education" }}
+                <span class="text-text-subtle">{{
+                  String(index + 1).padStart(2, "0")
+                }}</span>
+              </p>
+              <h3
+                class="mb-2 max-w-[12em] text-[clamp(1.35rem,2vw,1.8rem)] font-[550] leading-[1.05] tracking-[-0.055em] max-[760px]:text-[clamp(1.25rem,5vw,1.65rem)]"
+              >
+                {{ item.role }}
+              </h3>
+              <p class="mb-[0.7rem] text-text-muted">{{ item.organization }}</p>
+              <p
+                v-if="item.location"
+                class="mb-[0.6rem] text-[0.78rem] text-text-subtle"
+              >
+                {{ item.location }}
+              </p>
+              <p
+                v-if="item.description"
+                class="mb-[0.6rem] text-[0.78rem] text-text-subtle"
+              >
+                {{ item.description }}
+              </p>
+              <p class="text-[0.7rem] text-text-subtle">{{ item.period }}</p>
             </div>
           </article>
         </li>
@@ -84,170 +265,3 @@ onBeforeUnmount(() => horizontalScene?.revert())
     </div>
   </section>
 </template>
-
-<style scoped>
-.experience-section {
-  display: flex;
-  min-height: 100svh;
-  flex-direction: column;
-  justify-content: center;
-  width: 100vw;
-  max-width: none;
-  margin-inline: calc(50% - 50vw);
-  padding-inline: 0;
-  padding-block: clamp(3rem, 6vh, 5rem);
-  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 1.2%), transparent);
-}
-
-.experience-section .section-heading {
-  width: min(calc(100% - 3rem), var(--content-width));
-  margin-inline: auto;
-}
-
-.experience-track {
-  position: relative;
-  width: 100%;
-  height: min(58svh, 520px);
-  min-height: 420px;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scroll-snap-type: x proximity;
-  scrollbar-color: var(--color-purple) transparent;
-  scrollbar-width: thin;
-  outline: none;
-}
-
-.experience-track::before {
-  position: absolute;
-  z-index: 0;
-  top: 50%;
-  right: 0;
-  left: 0;
-  height: 1px;
-  background: linear-gradient(90deg, var(--color-violet), rgb(168 117 255 / 55%), var(--color-violet));
-  content: "";
-  pointer-events: none;
-}
-
-.experience-section.is-scroll-scene .experience-track {
-  overflow: hidden;
-}
-
-.experience-track:focus-visible {
-  outline: 2px solid var(--color-violet);
-  outline-offset: 6px;
-}
-
-.experience-track__list {
-  position: relative;
-  display: flex;
-  width: max-content;
-  min-width: 100%;
-  height: 100%;
-  gap: 0;
-  margin: 0;
-  padding: 0 5vw 0 max(5vw, calc((100vw - var(--content-width)) / 2));
-  list-style: none;
-}
-
-.experience-stop {
-  position: relative;
-  z-index: 1;
-  flex: 0 0 clamp(560px, 30vw, 620px);
-  height: 100%;
-}
-
-.experience-stop__marker {
-  position: absolute;
-  top: 50%;
-  left: 174px;
-  width: 11px;
-  height: 11px;
-  border: 2px solid var(--color-violet);
-  border-radius: 50%;
-  background: var(--color-bg);
-  transform: translateY(-50%);
-}
-
-.experience-stop__content {
-  position: absolute;
-  left: 0;
-  display: grid;
-  width: min(620px, calc(100vw - 3rem));
-  grid-template-columns: 160px minmax(0, 1fr);
-  align-items: start;
-  gap: 1.5rem;
-  padding: 0;
-}
-
-.experience-stop__media {
-  display: grid;
-  aspect-ratio: 1;
-  place-items: center;
-  border: 1px solid rgb(168 117 255 / 22%);
-  background: radial-gradient(ellipse at 50% 55%, rgb(109 58 226 / 18%), transparent 68%), rgb(255 255 255 / 2%);
-  color: var(--color-text-subtle);
-  font-size: 0.68rem;
-  text-align: center;
-}
-
-.experience-stop__media span { padding: 0.5rem; }
-.experience-stop__details { min-width: 0; }
-
-.experience-stop:nth-child(odd) .experience-stop__content {
-  top: 0;
-}
-
-.experience-stop:nth-child(even) .experience-stop__content {
-  bottom: 0;
-}
-
-.experience-stop::after {
-  position: absolute;
-  left: 179px;
-  width: 1px;
-  height: 28px;
-  background: rgb(168 117 255 / 45%);
-  content: "";
-}
-
-.experience-stop:nth-child(odd)::after {
-  top: calc(50% - 28px);
-}
-
-.experience-stop:nth-child(even)::after {
-  top: 50%;
-}
-
-.experience-stop__kind,
-.experience-stop__period {
-  color: var(--color-text-subtle);
-  font-size: 0.7rem;
-}
-
-.experience-stop__kind {
-  display: flex;
-  justify-content: space-between;
-  margin-bottom: 1.4rem;
-  color: var(--color-violet);
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
-}
-
-.experience-stop__kind span { color: var(--color-text-subtle); }
-.experience-stop h3 { max-width: 12em; margin: 0 0 0.5rem; font-size: clamp(1.5rem, 2.5vw, 2.2rem); font-weight: 550; letter-spacing: -0.055em; line-height: 1.05; }
-.experience-stop__organization { margin: 0 0 0.9rem; color: var(--color-text-muted); }
-.experience-stop__period { margin: 0; }
-
-@media (max-width: 760px) {
-  .experience-section { min-height: 0; padding-inline: 0; }
-  .experience-track { height: 390px; min-height: 390px; }
-  .experience-track__list { gap: 1rem; padding-inline: 1.5rem; }
-  .experience-stop { flex-basis: min(86vw, 520px); }
-  .experience-stop__marker { left: 0; }
-  .experience-stop::after { left: 5px; }
-  .experience-stop__content { width: calc(100vw - 3rem); grid-template-columns: 112px minmax(0, 1fr); gap: 1rem; }
-  .experience-stop h3 { font-size: clamp(1.4rem, 6vw, 1.9rem); }
-}
-
-</style>
