@@ -10,6 +10,8 @@
     "postinstall": "nuxt prepare"
   },
   "dependencies": {
+    "@iconify/vue": "^5.0.6",
+    "@supabase/supabase-js": "^2.120.0",
     "gsap": "^3.15.0",
     "nuxt": "^4.6.2",
     "vue": "^3.5.44",
@@ -18,5 +20,8 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
     "tailwindcss": "^4.3.3"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
   }
 }
